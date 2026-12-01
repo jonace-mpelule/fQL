@@ -13,7 +13,7 @@ dependencies:
   http: ^1.6.0
   firebase_core_web: ^4.1.0
   firebase_auth_web: ^6.3.2
-  cloud_firestore_web: ^5.8.0
+  cloud_firestore_web: ^5.9.0
   flutter_web_plugins:
     sdk: flutter
 dev_dependencies:
