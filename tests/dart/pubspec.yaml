@@ -8,7 +8,7 @@ dependencies:
   fql_example:
     path: ../../examples/flutter
   cloud_firestore: ^7.1.0
-  firebase_core: ^5.1.0
+  firebase_core: ^5.2.0
   firebase_auth: ^7.0.1
   http: ^1.6.0
   firebase_core_web: ^4.1.0
