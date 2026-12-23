@@ -1,6 +1,9 @@
 package compiler_test
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNamedTypesAndManagedFields(t *testing.T) {
 	s, e := compile(`schema "0.1"
@@ -35,6 +38,38 @@ func TestRejectUnsupportedNestedSemantics(t *testing.T) {
 	} {
 		if _, e := compile(source); e == nil {
 			t.Fatalf("accepted invalid schema: %s", source)
+		}
+	}
+}
+
+func TestParentScopeAndRelationshipBoundaries(t *testing.T) {
+	valid := `schema "0.1"
+model Parent { collection = "parents" fields { key string.required().immutable().unique() } }
+model Child {
+  collection = "children"
+  parent = Parent
+  collectionGroup = true
+  fields { ownerId string.required().immutable() link ref<Parent>.required().requireTarget() }
+  access { list = owner(ownerId) }
+}`
+	s, err := compile(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Models[0].Fields[0].Unique || s.Models[1].ParentCollection != "parents" ||
+		!s.Models[1].CollectionGroup || !s.Models[1].Fields[1].RequireTarget {
+		t.Fatal("relationship metadata was lost")
+	}
+	for _, pair := range [][2]string{
+		{"parent = Parent", "parent = Missing"},
+		{"parent = Parent", "parent = Child"},
+		{"list = owner(ownerId)", "list = authenticated"},
+		{"key string.required().immutable().unique()", "key string.optional().unique()"},
+		{"ref<Parent>", "ref<Child>"},
+		{"fields { key", "access { delete = authenticated } fields { key"},
+	} {
+		if _, err := compile(strings.Replace(valid, pair[0], pair[1], 1)); err == nil {
+			t.Fatalf("accepted unsupported relationship configuration %s", pair[1])
 		}
 	}
 }

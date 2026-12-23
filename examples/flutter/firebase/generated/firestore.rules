@@ -41,6 +41,22 @@ service cloud.firestore {
       allow update: if (request.auth != null && resource.data["ownerId"] == request.auth.uid) && valid(request.resource.data) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["ownerId", "createdAt"]);
       allow delete: if request.auth != null && resource.data["ownerId"] == request.auth.uid;
     }
+    match /messages/{parentId}/replies/{documentId} {
+      function valid(d) {
+        return d.keys().hasOnly(["ownerId", "body", "author"]) && d.keys().hasAll(["ownerId", "body"])
+          && (d["ownerId"] is string && d["ownerId"].toUtf8().size() <= 1048487)
+          && (d["body"] is string && d["body"].toUtf8().size() <= 1048487)
+          && (!("author" in d) || (d["author"] is string && d["author"].toUtf8().size() <= 1500 && d["author"].matches('[^/]+') && d["author"] != '.' && d["author"] != '..' && !d["author"].matches('(?s)__.*')));
+      }
+      allow get: if request.auth != null && resource.data["ownerId"] == request.auth.uid;
+      allow list: if request.auth != null && resource.data["ownerId"] == request.auth.uid;
+      allow create: if (request.auth != null && request.resource.data["ownerId"] == request.auth.uid) && valid(request.resource.data);
+      allow update: if (request.auth != null && resource.data["ownerId"] == request.auth.uid) && valid(request.resource.data) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["ownerId"]);
+      allow delete: if request.auth != null && resource.data["ownerId"] == request.auth.uid;
+    }
+    match /{groupPath=**}/replies/{documentId} {
+      allow list: if request.auth != null && resource.data["ownerId"] == request.auth.uid;
+    }
     match /users/{documentId} {
       function valid(d) {
         return d.keys().hasOnly(["name", "dateOfBirth", "bio", "active", "rating", "status"]) && d.keys().hasAll(["name", "active", "status"])

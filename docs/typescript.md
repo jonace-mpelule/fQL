@@ -89,3 +89,32 @@ const unsubscribe = db.messages.query()
 // In React/React Native, return unsubscribe from useEffect for cleanup.
 unsubscribe();
 ```
+
+## Native React Native Firebase target
+
+Select `react-native` as the project target or run
+`fql init --target react-native`. The generated client expects a Firestore
+instance from `@react-native-firebase/firestore`. Configure Firebase and the
+native Android/iOS application before constructing `FqlClient`.
+
+## Trusted backend target
+
+Select `typescript-admin` for the Node.js Firebase Admin SDK. Construct
+`FqlClient` with a Firestore instance and an application-provided authorizer.
+Each read and each atomic write request calls that authorizer with the model,
+path, actor, operation, and available before/after values. An authorizer must
+explicitly return `true` to grant access. Client Security Rules do not apply.
+
+Backend writes use complete typed models, validate stored form, preserve
+immutable fields on replacement, and use a Firestore transaction. The
+transaction can create, replace, or delete up to 100 distinct documents.
+Transaction retries may invoke the authorizer again. It must be safe to
+repeat. The backend supports reads and deletes for models with managed timestamps. Creating or replacing those models requires a separate server timestamp implementation.
+
+For a parent model with declared child collections, the Admin client
+generates `delete_<collection>_with_children(actor, id)`. It explicitly
+reads the direct child collections inside the transaction and authorizes
+every deletion. A call exceeding 100 total documents fails before
+writing. Coordinate application writes before running it. Firestore allows
+new child documents to be created without a parent unless the application's
+Rules also require that parent to exist.

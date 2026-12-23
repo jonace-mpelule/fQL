@@ -1,0 +1,135 @@
+
+export interface FqlAuthorization<Actor> {
+  readonly actor: Actor;
+  readonly operation: 'get' | 'create' | 'replace' | 'delete';
+  readonly model: string;
+  readonly path: string;
+  readonly before?: unknown;
+  readonly after?: unknown;
+}
+type Authorizer<Actor> = (request: FqlAuthorization<Actor>) => boolean | Promise<boolean>;
+const issueOperation = Symbol('issueOperation');
+type AdminOperation<Actor> = {
+  readonly ref: ReturnType<Firestore['doc']>;
+  readonly owner: _AdminClient<Actor>;
+  readonly schema: _Schema;
+  readonly kind: 'create' | 'replace' | 'delete';
+  readonly after?: FqlModel;
+};
+
+function equivalent(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a instanceof Timestamp && b instanceof Timestamp) return a.isEqual(b);
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => equivalent(v, b[i]));
+  if (_record(a) && _record(b)) {
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && equivalent(a[k], b[k]));
+  }
+  return false;
+}
+
+class _AdminRepository<Actor, T extends FqlModel> {
+  constructor(private readonly owner: _AdminClient<Actor>, private readonly schema: _Schema,
+    private readonly decode: (id: string, data: Record<string, unknown>) => T, private readonly path: string) {}
+  private reference(id: string) { return this.owner.firestore.doc(this.path + '/' + _id(id, this.schema.model)); }
+  async get(actor: Actor, id: string): Promise<T | undefined> {
+    const ref = this.reference(id);
+    const snap = await ref.get();
+    const data = snap.data();
+    const before = data === undefined ? undefined : this.decode(id, data);
+    await this.owner.authorize({ actor, operation: 'get', model: this.schema.model, path: ref.path, before });
+    return before;
+  }
+  ref(id: string): FqlReference<T> { return new FqlReference(_id(id, this.schema.model), this.schema.model); }
+  resolve(actor: Actor, reference: FqlReference<T>): Promise<T | undefined> {
+    if (!(reference instanceof FqlReference) || reference.model !== this.schema.model) {
+      return Promise.reject(new FqlError('validation', 'Reference belongs to another model', this.schema.model));
+    }
+    return this.get(actor, reference.id);
+  }
+  create(value: T): AdminOperation<Actor> { return this.write('create', value); }
+  replace(value: T): AdminOperation<Actor> { return this.write('replace', value); }
+  delete(id: string): AdminOperation<Actor> {
+    if (this.owner.protectedTarget(this.schema.model)) throw new FqlError('validation', 'Required reference target cannot be deleted', this.schema.model);
+    return this.owner[issueOperation](this.reference(id), this.schema, 'delete');
+  }
+  private write(kind: 'create' | 'replace', value: T): AdminOperation<Actor> {
+    if (this.schema.fields.some(field => field.server || field.unique || field.requireTarget)) {
+      throw new FqlError('validation', 'Backend writes are unavailable for managed timestamps or enforced relationships', this.schema.model);
+    }
+    const ref = this.reference(value.id);
+    return this.owner[issueOperation](ref, this.schema, kind, this.decode(value.id, value.toMap()));
+  }
+}
+
+class _AdminClient<Actor> {
+  protected readonly requiredTargets: readonly string[] = [];
+  protectedTarget(model: string): boolean { return this.requiredTargets.includes(model); }
+  private readonly issued = new WeakSet<object>();
+  constructor(readonly firestore: Firestore, private readonly authorizer: Authorizer<Actor>) {}
+  protected repository<T extends FqlModel>(schema: _Schema, decode: (id: string, data: Record<string, unknown>) => T, path = schema.collection) {
+    return new _AdminRepository(this, schema, decode, path);
+  }
+  /** @internal */
+  async authorize(request: FqlAuthorization<Actor>): Promise<void> {
+    if (await this.authorizer(Object.freeze(request)) !== true) {
+      throw new FqlError('permission', 'Backend authorizer denied the operation', request.model);
+    }
+  }
+  /** @internal */
+  [issueOperation](ref: ReturnType<Firestore['doc']>, schema: _Schema, kind: AdminOperation<Actor>['kind'], after?: FqlModel): AdminOperation<Actor> {
+    const result = Object.freeze({ref, owner: this, schema, kind, after});
+    this.issued.add(result);
+    return result;
+  }
+  protected async deleteWithChildren(actor: Actor, parent: _Schema, id: string,
+    children: readonly { name: string; schema: _Schema }[]): Promise<void> {
+    if (this.protectedTarget(parent.model)) throw new FqlError('validation', 'Required reference target cannot be deleted', parent.model);
+    const ref = this.firestore.collection(parent.collection).doc(_id(id, parent.model));
+    await this.firestore.runTransaction(async tx => {
+      const parentDoc = await tx.get(ref);
+      const parentData = parentDoc.data();
+      if (!parentData) throw new FqlError('not-found', 'Parent document does not exist', parent.model);
+      const pending = [{ ref, schema: parent, values: parentData }];
+      for (const child of children) {
+        const snapshot = await tx.get(ref.collection(child.name).limit(101 - pending.length));
+        if (pending.length + snapshot.size > 100) throw new FqlError('validation', 'Cascade exceeds 100 documents', parent.model);
+        for (const doc of snapshot.docs) pending.push({ ref: doc.ref, schema: child.schema, values: doc.data() });
+      }
+      for (const item of pending) {
+        await this.authorize({ actor, model: item.schema.model, operation: 'delete', path: item.ref.path,
+          before: Object.freeze(item.schema.decode(item.ref.id, item.values)) });
+      }
+      for (const item of pending) tx.delete(item.ref);
+    });
+  }
+  async commit(actor: Actor, ...operations: AdminOperation<Actor>[]): Promise<void> {
+    if (operations.length === 0 || operations.length > 100 ||
+        operations.some(op => !this.issued.has(op) || op.owner !== this) ||
+        new Set(operations.map(op => op.ref.path)).size !== operations.length) {
+      throw new FqlError('validation', 'Expected 1–100 distinct operations from this client');
+    }
+    await this.firestore.runTransaction(async tx => {
+      const snapshots = await tx.getAll(...operations.map(op => op.ref));
+      for (let index = 0; index < operations.length; index++) {
+        const op = operations[index]!;
+        const before = snapshots[index]!.data();
+        const after = op.after?.toMap();
+        if (before === undefined && op.kind !== 'create' || before !== undefined && op.kind === 'create') {
+          throw new FqlError('validation', 'Write precondition failed', op.schema.model, undefined, op.ref.id);
+        }
+        if (before && after && op.schema.fields.some(field => field.immutable && !equivalent(before[field.name], after[field.name]))) {
+          throw new FqlError('validation', 'Immutable field cannot be replaced', op.schema.model, undefined, op.ref.id);
+        }
+        await this.authorize({ actor, operation: op.kind, model: op.schema.model, path: op.ref.path,
+          before: before === undefined ? undefined : Object.freeze(op.schema.decode(op.ref.id, before)), after: op.after });
+      }
+      for (const op of operations) {
+        const after = op.after?.toMap();
+        if (op.kind === 'delete') tx.delete(op.ref);
+        else if (op.kind === 'create') tx.create(op.ref, after!);
+        else tx.set(op.ref, after!);
+      }
+    });
+  }
+}

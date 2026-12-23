@@ -39,6 +39,10 @@ func resolveNames(s schema.Schema) (schema.Schema, error) {
 			return s, fail(m.Position, "duplicate type name")
 		}
 	}
+	models := make(map[string]schema.Model, len(s.Models))
+	for _, model := range s.Models {
+		models[model.Name] = model
+	}
 	var resolve func(schema.Field, int, map[string]bool) (schema.Field, error)
 	resolve = func(f schema.Field, depth int, stack map[string]bool) (schema.Field, error) {
 		if depth > 4 {
@@ -64,6 +68,13 @@ func resolveNames(s schema.Schema) (schema.Schema, error) {
 					return f, e
 				}
 				f.ObjectFields = append(f.ObjectFields, c)
+			}
+			return f, nil
+		}
+		if f.Type == "ref" {
+			target, ok := models[f.Element]
+			if !ok || target.Parent != "" {
+				return f, fail(f.Position, "reference target must be a declared root model")
 			}
 			return f, nil
 		}

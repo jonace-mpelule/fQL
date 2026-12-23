@@ -48,7 +48,8 @@ class FqlSnapshot<T> {
   final T data;
   final bool fromCache, hasPendingWrites;
   final FqlCursor? cursor;
-  const FqlSnapshot(this.data, {required this.fromCache, required this.hasPendingWrites, this.cursor});
+  final List<String> documentPaths;
+  const FqlSnapshot(this.data, {required this.fromCache, required this.hasPendingWrites, this.cursor, this.documentPaths = const []});
 }
 
 class FqlCursor {
@@ -70,12 +71,20 @@ abstract class FqlObject {
   bool hasField(String name) => _values.containsKey(name);
   Map<String,dynamic> toMap() => {for(final e in _values.entries) e.key:_wire(e.value)};
 }
+class FqlReference<T extends FqlModel> {
+  final String id;
+  const FqlReference(this.id);
+}
+
 class _Field {
   final String name, type, server;
-  final bool optional, nullable, immutable;
+  final bool optional, nullable, immutable, unique;
   final int? minLength, maxLength, minItems, maxItems;
   final Map<String,Enum> enumValues;
+  final FqlReference Function(String)? refDecode;
+  final bool Function(Object)? refAccept;
   final _Field? element;
+  final List<_Field> Function()? children;
   final Object Function(List<Object?>)? listDecode;
   final FqlObject Function(Map<String,dynamic>)? objectDecode;
   final bool Function(Object)? objectAccept;
@@ -84,8 +93,8 @@ class _Field {
   final Object? defaultValue;
   final List<Object?> allowed;
   const _Field(this.name, this.type, {this.optional = false, this.nullable = false,
-    this.immutable = false, this.server = '', this.minLength, this.maxLength, this.min, this.max,
-    this.minItems,this.maxItems,this.enumValues=const {},this.element,this.listDecode,this.objectDecode,this.objectAccept,
+    this.immutable = false, required this.unique, this.server = '', this.minLength, this.maxLength, this.min, this.max,
+    this.minItems,this.maxItems,this.enumValues=const {},this.element,this.listDecode,this.objectDecode,this.objectAccept,required this.children,required this.refDecode,required this.refAccept,
     this.hasDefault = false, this.defaultValue, this.allowed = const []});
 
   Object? validate(Object? value, String model, String code, String? id, {bool wire = false, bool pending = false}) {
@@ -117,6 +126,14 @@ class _Field {
           try {result=objectDecode!(value);}
           on FqlError catch(e) {throw FqlError(code,e.message,model:model,field:'$name.${e.field}',documentId:id);}
         } else if(!objectAccept!(value)) {fail('Expected generated object type');}
+      case 'ref':
+        if (wire && value is String) {
+          result = refDecode!(value);
+        } else if (!(refAccept?.call(value) ?? false)) {
+          fail('Expected a reference to the declared model');
+        }
+        final idValue = (result as FqlReference).id;
+        if (!_validId(idValue)) fail('Invalid reference ID');
       case 'string':
         if (value is! String) fail('Expected string');
         final encoded = utf8.encode(value);
@@ -170,8 +187,32 @@ class _Schema {
   }
   Map<String, dynamic> write(Map<String, Object?> input, {required bool update, String? id}) {
     final result = <String, dynamic>{};
-    for (final key in input.keys) {
-      if (!fields.any((f) => f.name == key)) throw FqlError('validation', 'Unknown input field', model: model, field: key, documentId: id);
+    for (final entry in input.entries) {
+      final key = entry.key;
+      final parts = key.split('.');
+      var candidates = fields;
+      var prefix = '';
+      _Field? current;
+      Never fail(String message) => throw FqlError('validation', message, model: model, field: key, documentId: id);
+      for (final part in parts) {
+        if (prefix.isNotEmpty && input.containsKey(prefix)) fail('Overlapping update paths');
+        prefix = prefix.isEmpty ? part : '$prefix.$part';
+        final matches = candidates.where((f) => f.name == part);
+        if (matches.isEmpty) fail('Unknown input field');
+        current = matches.first;
+        if (update && current.immutable) fail('Immutable field cannot be updated');
+        candidates = current.children?.call() ?? const [];
+      }
+      if (parts.length > 1) {
+        if (!update) fail('Nested paths require update');
+        final field = current!;
+        if (identical(entry.value, _removed)) {
+          if (!field.optional) fail('Only optional fields may be removed');
+          result[key] = FieldValue.delete();
+        } else {
+          result[key] = _wire(field.validate(entry.value, model, 'validation', id));
+        }
+      }
     }
     for (final f in fields) {
       if(f.server.isNotEmpty) {
@@ -186,9 +227,15 @@ class _Schema {
       }
       if (update && f.immutable) throw FqlError('validation', 'Immutable field cannot be updated', model: model, field: f.name, documentId: id);
       final value = input[f.name];
+      if (f.unique && (id == null || value != id)) {
+        throw FqlError('validation', 'Unique field must equal the document ID', model: model, field: f.name, documentId: id);
+      }
       if (identical(value, _removed)) {
         if (!update || !f.optional) throw FqlError('validation', 'Only optional fields may be removed during an update', model: model, field: f.name, documentId: id);
         result[f.name] = FieldValue.delete();
+      } else if (value is _Transform) {
+        if (!update) throw FqlError('validation', 'Transforms require update', model: model, field: f.name, documentId: id);
+        result[f.name] = value.encode(f, model, id);
       } else { result[f.name] = _wire(f.validate(value, model, 'validation', id)); }
     }
     if (update && result.isEmpty) throw FqlError('validation', 'Update must change at least one field', model: model, documentId: id);
@@ -197,12 +244,32 @@ class _Schema {
 }
 
 Object? _wire(Object? value) {
+ if(value is FqlReference) return value.id;
  if(value is FqlDate) return value.value;
  if(value is Enum) return value.name;
  if(value is FqlObject) return value.toMap();
  if(value is List) return value.map(_wire).toList(growable:false);
  if(value is FqlServerTimestamp) {if(value.isPending) throw const FqlError('validation','Pending timestamps cannot be serialized as confirmed data'); return value.value;}
  return value;
+}
+class _Transform {
+  final String kind;
+  final Object? value;
+  _Transform(this.kind, Object? value) : value = value is List ? List<Object?>.of(value) : value;
+
+  FieldValue encode(_Field field, String model, String? id) {
+    Never fail(String message) => throw FqlError('validation', message, model: model, field: field.name, documentId: id);
+    final operand = value;
+    if (kind == 'increment' && (field.type == 'int' || field.type == 'float')) {
+      if (operand is! num || !operand.isFinite || operand.abs() > 9007199254740991 ||
+          (field.type == 'int' && operand is! int)) fail('Invalid increment operand');
+      return FieldValue.increment(operand);
+    }
+    final element = field.element;
+    if (element == null || operand is! List || operand.isEmpty) fail('Expected a nonempty list operand');
+    final items = operand.map((v) => _wire(element.validate(v, model, 'validation', id))).toList();
+    return kind == 'union' ? FieldValue.arrayUnion(items) : FieldValue.arrayRemove(items);
+  }
 }
 const _removed = Object();
 
@@ -250,15 +317,25 @@ Future<R> _guard<R>(String model, String? id, Future<R> Function() action) async
   try { return await action(); } catch (error) { throw _sdkError(error, model, id); }
 }
 
+bool _validId(String id) {
+  final bytes = utf8.encode(id);
+  return id.isNotEmpty && id != '.' && id != '..' && !id.contains('/') &&
+    !id.startsWith('__') && bytes.length <= 1500 && utf8.decode(bytes) == id;
+}
+
 abstract class FqlRepository<T extends FqlModel> {
+  FqlReference<T> ref(String id) => FqlReference<T>(_id(id));
+  Future<FqlSnapshot<T>> resolve(FqlReference<T> reference, {Source source = Source.serverAndCache}) => get(reference.id, source: source);
   final FirebaseFirestore firestore;
   final _Schema _schema;
   final T Function(String, Map<String, dynamic>, {bool hasPendingWrites}) _decode;
-  FqlRepository._(this.firestore, this._schema, this._decode);
-  CollectionReference<Map<String, dynamic>> get _collection => firestore.collection(_schema.collection);
-  String _id(String id) {
+  final String? _path;
+  FqlRepository._(this.firestore, this._schema, this._decode, [this._path]);
+  CollectionReference<Map<String, dynamic>> get _collection => firestore.collection(_path ?? _schema.collection);
+  String _id(String id) => _documentId(id, _schema.model);
+  static String _documentId(String id, String model) {
     if (id.isEmpty || id.contains('/') || id == '.' || id == '..' || id.startsWith('__') || utf8.encode(id).length > 1500) {
-      throw FqlError('validation', 'Invalid document ID', model: _schema.model);
+      throw FqlError('validation', 'Invalid document ID', model: model);
     }
     return id;
   }
@@ -269,7 +346,7 @@ abstract class FqlRepository<T extends FqlModel> {
   FqlSnapshot<T> _snapshot(DocumentSnapshot<Map<String, dynamic>> doc) {
     final data = doc.data();
     if (data == null) throw FqlError('not-found', 'Document does not exist', model: _schema.model, documentId: doc.id);
-    return FqlSnapshot(_decode(doc.id, data, hasPendingWrites:doc.metadata.hasPendingWrites), fromCache: doc.metadata.isFromCache, hasPendingWrites: doc.metadata.hasPendingWrites);
+    return FqlSnapshot(_decode(doc.id, data, hasPendingWrites:doc.metadata.hasPendingWrites), fromCache: doc.metadata.isFromCache, hasPendingWrites: doc.metadata.hasPendingWrites, documentPaths: List.unmodifiable([doc.reference.path]));
   }
   Stream<FqlSnapshot<T>> watch(String id) => _collection.doc(_id(id)).snapshots(includeMetadataChanges: true)
     .map(_snapshot).handleError((Object e) { throw _sdkError(e, _schema.model, id); });
@@ -318,24 +395,25 @@ class FqlQuery<T extends FqlModel> {
   final List<(FqlField<Object?>, bool)> _orders;
   final int? _limit;
   final FqlCursor? _cursor;
-  FqlQuery._(this._repository, [this._filters = const [], this._orders = const [], this._limit, this._cursor]);
+  FqlQuery._(this._repository, [this._filters = const [], this._orders = const [], this._limit, this._cursor, this._group]);
+  final String? _group;
   Never _fail(String message) => throw FqlError('query', message, model: _repository._schema.model);
-  FqlQuery<T> where(FqlPredicate predicate) => FqlQuery._(_repository, [..._filters, predicate], _orders, _limit, _cursor);
-  FqlQuery<T> orderBy(FqlField<Object?> field, {bool descending = false}) => FqlQuery._(_repository, _filters, [..._orders, (field, descending)], _limit, _cursor);
+  FqlQuery<T> where(FqlPredicate predicate) => FqlQuery._(_repository, [..._filters, predicate], _orders, _limit, _cursor, _group);
+  FqlQuery<T> orderBy(FqlField<Object?> field, {bool descending = false}) => FqlQuery._(_repository, _filters, [..._orders, (field, descending)], _limit, _cursor, _group);
   FqlQuery<T> limit(int count) {
     if (count < 1 || count > 1000) _fail('Limit must be between 1 and 1000');
-    return FqlQuery._(_repository, _filters, _orders, count, _cursor);
+    return FqlQuery._(_repository, _filters, _orders, count, _cursor, _group);
   }
-  FqlQuery<T> startAfter(FqlCursor cursor) => FqlQuery._(_repository, _filters, _orders, _limit, cursor);
+  FqlQuery<T> startAfter(FqlCursor cursor) => FqlQuery._(_repository, _filters, _orders, _limit, cursor, _group);
   String get _signature => jsonEncode([
-    _repository._schema.collection,
+    _group, _repository._collection.path,
     _filters.map((p) => [p._field.name, p._operator,
       p._value is Timestamp ? [p._value.seconds, p._value.nanoseconds] : _wire(p._value)]).toList(),
     _orders.map((o) => [o.$1.name, o.$2]).toList(), _limit,
   ]);
   Query<Map<String, dynamic>> _build() {
     if (_filters.length > 10 || _orders.length > 8) _fail('Query exceeds supported predicate/order limits');
-    Query<Map<String, dynamic>> q = _repository._collection;
+    Query<Map<String, dynamic>> q = _group == null ? _repository._collection : _repository.firestore.collectionGroup(_group);
     String? range;
     final operations = <String>{};
     for (final p in _filters) {
@@ -373,6 +451,7 @@ class FqlQuery<T extends FqlModel> {
   FqlSnapshot<List<T>> _snapshot(QuerySnapshot<Map<String, dynamic>> snapshot) => FqlSnapshot(
     List.unmodifiable(snapshot.docs.map((d) => _repository._decode(d.id, d.data(),hasPendingWrites:d.metadata.hasPendingWrites))),
     fromCache: snapshot.metadata.isFromCache, hasPendingWrites: snapshot.metadata.hasPendingWrites,
+    documentPaths: List.unmodifiable(snapshot.docs.map((doc) => doc.reference.path)),
     cursor: snapshot.docs.isEmpty ? null : FqlCursor._(snapshot.docs.last, _signature, _repository.firestore));
   Future<FqlSnapshot<List<T>>> all({Source source = Source.serverAndCache}) => _guard(_repository._schema.model, null, () async => _snapshot(await _build().get(GetOptions(source: source))));
   Stream<FqlSnapshot<List<T>>> watch() => _build().snapshots(includeMetadataChanges: true)
@@ -462,8 +541,8 @@ Future<R> _runTransaction<R>(FirebaseFirestore db,Future<R> Function(FqlTransact
 enum ConversationState { open, archived }
 
 final _conversationInfoSchema = _Schema("ConversationInfo","",[
-  _Field("title","string", optional:false, nullable:false, immutable:false, server:"", minLength:1, maxLength:100, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("description","string", optional:true, nullable:true, immutable:false, server:"", minLength:null, maxLength:500, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
+  _Field("title","string", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:1, maxLength:100, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("description","string", optional:true, nullable:true, immutable:false, unique:false, server:"", minLength:null, maxLength:500, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
 ]);
 
 class ConversationInfo extends FqlObject {
@@ -489,6 +568,8 @@ class FqlClient {
   Future<R> transaction<R>(Future<R> Function(FqlTransaction) action) => _runTransaction(_firestore, action);
   final ConversationRepository conversations;
   final MessageRepository messages;
+  ReplyRepository replies(String parentId) => ReplyRepository._(_firestore, parentId);
+  FqlQuery<Reply> replies_group() => FqlQuery._(ReplyRepository._group(_firestore), const [], const [], null, null, "replies");
   final UserRepository users;
   FqlClient(FirebaseFirestore firestore) : _firestore = firestore,
     conversations = ConversationRepository._(firestore),
@@ -497,14 +578,14 @@ class FqlClient {
 }
 
 final _conversationSchema = _Schema("Conversation","conversations",[
-  _Field("ownerId","string", optional:false, nullable:false, immutable:true, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("info","object", optional:false, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:ConversationInfo.decode, objectAccept:(value)=>value is ConversationInfo),
-  _Field("state","enum", optional:false, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:true, defaultValue:ConversationState.open, allowed:[], enumValues:{"open":ConversationState.open,"archived":ConversationState.archived,}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("tags","list", optional:true, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:8, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:_Field("tags","string", optional:false, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null), listDecode:(values)=>List<String>.unmodifiable(values.cast<String>()), objectDecode:null, objectAccept:null),
-  _Field("history","list", optional:true, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:2, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:_Field("history","object", optional:false, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:ConversationInfo.decode, objectAccept:(value)=>value is ConversationInfo), listDecode:(values)=>List<ConversationInfo>.unmodifiable(values.cast<ConversationInfo>()), objectDecode:null, objectAccept:null),
-  _Field("count","int", optional:false, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:0, max:null, hasDefault:true, defaultValue:0, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("createdAt","timestamp", optional:false, nullable:false, immutable:true, server:"serverCreated", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("updatedAt","timestamp", optional:false, nullable:false, immutable:false, server:"serverUpdated", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
+  _Field("ownerId","string", optional:false, nullable:false, immutable:true, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("info","object", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:ConversationInfo.decode, objectAccept:(value)=>value is ConversationInfo, children:()=>_conversationInfoSchema.fields, refDecode:null, refAccept:null),
+  _Field("state","enum", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:true, defaultValue:ConversationState.open, allowed:[], enumValues:{"open":ConversationState.open,"archived":ConversationState.archived,}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("tags","list", optional:true, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:8, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:_Field("tags","string", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null), listDecode:(values)=>List<String>.unmodifiable(values.cast<String>()), objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("history","list", optional:true, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:2, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:_Field("history","object", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:ConversationInfo.decode, objectAccept:(value)=>value is ConversationInfo, children:()=>_conversationInfoSchema.fields, refDecode:null, refAccept:null), listDecode:(values)=>List<ConversationInfo>.unmodifiable(values.cast<ConversationInfo>()), objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("count","int", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:0, max:null, hasDefault:true, defaultValue:0, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("createdAt","timestamp", optional:false, nullable:false, immutable:true, unique:false, server:"serverCreated", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("updatedAt","timestamp", optional:false, nullable:false, immutable:false, unique:false, server:"serverUpdated", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
 ]);
 
 class Conversation extends FqlModel {
@@ -566,15 +647,23 @@ class ConversationUpdate {
   ConversationUpdate setHistory(List<ConversationInfo> value) { _values["history"] = value; return this; }
   ConversationUpdate removeHistory() { _values["history"] = _removed; return this; }
   ConversationUpdate setCount(int value) { _values["count"] = value; return this; }
+  ConversationUpdate set_info_title(String value) { _values["info.title"] = value; return this; }
+  ConversationUpdate set_info_description(String? value) { _values["info.description"] = value; return this; }
+  ConversationUpdate remove_info_description() { _values["info.description"] = _removed; return this; }
+  ConversationUpdate arrayUnion_tags(List<String> value) { _values["tags"] = _Transform("union", value); return this; }
+  ConversationUpdate arrayRemove_tags(List<String> value) { _values["tags"] = _Transform("remove", value); return this; }
+  ConversationUpdate arrayUnion_history(List<ConversationInfo> value) { _values["history"] = _Transform("union", value); return this; }
+  ConversationUpdate arrayRemove_history(List<ConversationInfo> value) { _values["history"] = _Transform("remove", value); return this; }
+  ConversationUpdate increment_count(int value) { _values["count"] = _Transform("increment", value); return this; }
   FqlOperation<void> operation() => _repository._prepareUpdate(_id, _values);
   Future<void> save() => _repository._update(_id, _values);
 }
 
 final _messageSchema = _Schema("Message","messages",[
-  _Field("ownerId","string", optional:false, nullable:false, immutable:true, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("body","string", optional:false, nullable:false, immutable:false, server:"", minLength:1, maxLength:4000, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("createdAt","timestamp", optional:false, nullable:false, immutable:true, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("priority","int", optional:false, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:0, max:10, hasDefault:true, defaultValue:0, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
+  _Field("ownerId","string", optional:false, nullable:false, immutable:true, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("body","string", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:1, maxLength:4000, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("createdAt","timestamp", optional:false, nullable:false, immutable:true, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("priority","int", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:0, max:10, hasDefault:true, defaultValue:0, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
 ]);
 
 class Message extends FqlModel {
@@ -619,17 +708,70 @@ class MessageUpdate {
   MessageUpdate._(this._repository, this._id);
   MessageUpdate setBody(String value) { _values["body"] = value; return this; }
   MessageUpdate setPriority(int value) { _values["priority"] = value; return this; }
+  MessageUpdate increment_priority(int value) { _values["priority"] = _Transform("increment", value); return this; }
+  FqlOperation<void> operation() => _repository._prepareUpdate(_id, _values);
+  Future<void> save() => _repository._update(_id, _values);
+}
+
+final _replySchema = _Schema("Reply","replies",[
+  _Field("ownerId","string", optional:false, nullable:false, immutable:true, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("body","string", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("author","ref", optional:true, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode: FqlReference<User>.new, refAccept: (value) => value is FqlReference<User>),
+]);
+
+class Reply extends FqlModel {
+  Reply._(String id, Map<String, Object?> values) : super._(id, values);
+  static Reply decode(String id, Map<String, dynamic> data, {bool hasPendingWrites = false}) => Reply._(id, _replySchema.decode(id, data, pending: hasPendingWrites));
+  String get ownerId => _values["ownerId"] as String;
+  String get body => _values["body"] as String;
+  FqlReference<User>? get author => _values["author"] as FqlReference<User>?;
+  bool get hasAuthor => hasField("author");
+}
+
+abstract final class ReplyFields {
+  static final ownerId = FqlField<String>._(_replySchema, "ownerId");
+  static final body = FqlField<String>._(_replySchema, "body");
+  static final author = FqlField<FqlReference<User>>._(_replySchema, "author");
+}
+
+class ReplyRepository extends FqlRepository<Reply> {
+  ReplyRepository._(FirebaseFirestore db, String parentId) : super._(db, _replySchema, Reply.decode, "messages/" + FqlRepository._documentId(parentId, "Message") + "/replies");
+  ReplyCreate create({String? id}) => ReplyCreate._(this, id);
+  ReplyUpdate update(String id) => ReplyUpdate._(this, id);
+  ReplyRepository._group(FirebaseFirestore db) : super._(db, _replySchema, Reply.decode);
+}
+
+class ReplyCreate {
+  final ReplyRepository _repository;
+  final String? _id;
+  final Map<String, Object?> _values = {};
+  ReplyCreate._(this._repository, this._id);
+  ReplyCreate setOwnerId(String value) { _values["ownerId"] = value; return this; }
+  ReplyCreate setBody(String value) { _values["body"] = value; return this; }
+  ReplyCreate setAuthor(FqlReference<User> value) { _values["author"] = value; return this; }
+  FqlOperation<Reply> operation() => _repository._prepareCreate(_values, _id);
+  Future<Reply> save() => _repository._create(_values, _id);
+}
+
+class ReplyUpdate {
+  final ReplyRepository _repository;
+  final String _id;
+  final Map<String, Object?> _values = {};
+  ReplyUpdate._(this._repository, this._id);
+  ReplyUpdate setBody(String value) { _values["body"] = value; return this; }
+  ReplyUpdate setAuthor(FqlReference<User> value) { _values["author"] = value; return this; }
+  ReplyUpdate removeAuthor() { _values["author"] = _removed; return this; }
   FqlOperation<void> operation() => _repository._prepareUpdate(_id, _values);
   Future<void> save() => _repository._update(_id, _values);
 }
 
 final _userSchema = _Schema("User","users",[
-  _Field("name","string", optional:false, nullable:false, immutable:false, server:"", minLength:1, maxLength:100, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("dateOfBirth","date", optional:true, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("bio","string", optional:true, nullable:true, immutable:false, server:"", minLength:null, maxLength:500, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("active","bool", optional:false, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:true, defaultValue:true, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("rating","float", optional:true, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:0, max:5, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
-  _Field("status","string", optional:false, nullable:false, immutable:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:true, defaultValue:"active", allowed:["active","paused",], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null),
+  _Field("name","string", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:1, maxLength:100, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("dateOfBirth","date", optional:true, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("bio","string", optional:true, nullable:true, immutable:false, unique:false, server:"", minLength:null, maxLength:500, minItems:null, maxItems:null, min:null, max:null, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("active","bool", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:true, defaultValue:true, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("rating","float", optional:true, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:0, max:5, hasDefault:false, defaultValue:null, allowed:[], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
+  _Field("status","string", optional:false, nullable:false, immutable:false, unique:false, server:"", minLength:null, maxLength:null, minItems:null, maxItems:null, min:null, max:null, hasDefault:true, defaultValue:"active", allowed:["active","paused",], enumValues:{}, element:null, listDecode:null, objectDecode:null, objectAccept:null, children:null, refDecode:null, refAccept:null),
 ]);
 
 class User extends FqlModel {
@@ -690,6 +832,7 @@ class UserUpdate {
   UserUpdate setRating(double value) { _values["rating"] = value; return this; }
   UserUpdate removeRating() { _values["rating"] = _removed; return this; }
   UserUpdate setStatus(String value) { _values["status"] = value; return this; }
+  UserUpdate increment_rating(double value) { _values["rating"] = _Transform("increment", value); return this; }
   FqlOperation<void> operation() => _repository._prepareUpdate(_id, _values);
   Future<void> save() => _repository._update(_id, _values);
 }

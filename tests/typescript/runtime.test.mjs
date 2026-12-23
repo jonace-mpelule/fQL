@@ -52,6 +52,20 @@ test('builders apply defaults only on create, capture writes and enforce atomic 
     assert.throws(() => db.batch().add(op), fails('validation'));
     assert.throws(() => batch.add(op), fails('validation'));
     assert.throws(() => db.batch().add(db.users.create('u').setName('Example').operation()), fails('validation'));
+    const update = db.conversations.update('c').set_info_description(null)
+      .increment_count(-2).arrayUnion_tags(['new']).operation();
+    assert.equal(update.data['info.description'], null);
+    assert.equal(typeof update.data.count, 'object');
+    assert.equal(typeof update.data.tags, 'object');
+    assert.throws(() => db.conversations.update('c').setInfo(ConversationInfo.create().setTitle('Room').build())
+      .set_info_title('Overlap').operation(), fails('validation', 'info.title'));
+    assert.throws(() => db.conversations.update('c').increment_count(1.5).operation(), fails('validation', 'count'));
+    assert.throws(() => db.conversations.update('c').arrayRemove_tags([]).operation(), fails('validation', 'tags'));
+    const reference = db.users.ref('u');
+    const reply = db.replies('p').create().setOwnerId('u').setBody('Reply').setAuthor(reference).operation();
+    assert.equal(reply.data.author, 'u');
+    assert.throws(() => db.replies('p').create().setOwnerId('u').setBody('Reply')
+      .setAuthor(db.messages.ref('u')).operation(), fails('validation', 'author'));
     const errors = [];
     await assert.rejects(db.messages.query().where(MessageFields.body.eq(5)).all(), fails('query', 'body'));
     assert.throws(() => db.messages.query().where(MessageFields.priority.gt(1)).orderBy(MessageFields.body).watch(() => {}, e => errors.push(e)), fails('query'));

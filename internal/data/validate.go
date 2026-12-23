@@ -5,6 +5,7 @@ import (
 	"github.com/jonace-mpelule/fQL/internal/schema"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -49,6 +50,9 @@ func field(f schema.Field, v any, path string) []Issue {
 	valid := false
 	var number float64
 	switch f.Type {
+	case "ref":
+		x, ok := v.(string)
+		valid = ok && utf8.ValidString(x) && len(x) > 0 && len(x) <= 1500 && x != "." && x != ".." && !strings.Contains(x, "/") && !strings.HasPrefix(x, "__")
 	case "string":
 		x, ok := v.(string)
 		valid = ok && utf8.ValidString(x) && len(x) <= 1048487 && (f.MinLength == nil || len(x) >= *f.MinLength) && (f.MaxLength == nil || len(x) <= *f.MaxLength)

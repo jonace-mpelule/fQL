@@ -93,8 +93,8 @@ func Load(root string) (Project, error) {
 	if cfg.Version != validate.Version {
 		return p, fmt.Errorf("unsupported configuration version %q", cfg.Version)
 	}
-	if cfg.Target != "dart" && cfg.Target != "typescript" {
-		return p, fmt.Errorf("unsupported generator target %q; supported targets: dart, typescript", cfg.Target)
+	if cfg.Target != "dart" && cfg.Target != "typescript" && cfg.Target != "react-native" && cfg.Target != "typescript-admin" {
+		return p, fmt.Errorf("unsupported generator target %q; supported targets: dart, typescript, react-native, typescript-admin", cfg.Target)
 	}
 	p.Target = cfg.Target
 	paths := []string{cfg.Schemas, cfg.Output, cfg.Firebase}
@@ -195,7 +195,7 @@ func Load(root string) (Project, error) {
 	if e != nil {
 		return p, e
 	}
-	if p.Target == "typescript" {
+	if p.Target != "dart" {
 		if e = validate.TypeScript(p.Schema); e != nil {
 			return p, e
 		}

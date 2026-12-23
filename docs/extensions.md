@@ -30,7 +30,7 @@ model Parcel {
 
 Enums store their member names as strings and generate Dart enums. Objects store maps with exact declared keys and generate immutable values with typed builders (`Address.create().setStreet(...).setCity(...).build()`). References resolve across files. Cycles and nesting deeper than four type levels are rejected. Objects are embedded data, not document relationships.
 
-Lists contain nonnull scalar, enum, or named-object elements. They require `maxItems(0..16)` and may specify `minItems`. They generate immutable typed Dart lists. The upper bound permits complete unrolled element validation in Security Rules; unsupported/unbounded lists are rejected rather than enforced only in the client. Expanded document validation is limited to 128 values and a conservative expression-cost budget; combinations exceeding either budget are rejected. Unknown nested keys and invalid list elements fail with field paths. Nested updates replace the complete object/list through its typed root setter; dotted partial mutation and array transforms are not exposed. Mark the containing root field immutable when necessary; managed/immutable nested fields are rejected.
+Lists contain nonnull scalar, enum, or named-object elements. They require `maxItems(0..16)` and may specify `minItems`. They generate immutable typed Dart lists. The upper bound permits complete unrolled element validation in Security Rules; unsupported/unbounded lists are rejected rather than enforced only in the client. Expanded document validation is limited to 128 values and a conservative expression-cost budget; combinations exceeding either budget are rejected. Unknown nested keys and invalid list elements fail with field paths. Root setters replace complete objects and lists. See [partial object updates and field transforms](#partial-object-updates-and-field-transforms) for targeted changes. Mark the containing root field immutable when necessary; managed/immutable nested fields are rejected.
 
 ## Managed timestamps
 
@@ -87,3 +87,106 @@ Emulator and production audits are explicit alternatives. Production scanning ne
 ## Declarative authorization and schema extensions
 
 See [authorization](authorization.md) for typed expressions, trusted claims, related-document lookups, reusable policies, and atomic post-state checks. These extensions require compiler compatibility `0.1.0-dev.4`; language/configuration `0.1` and lock format `2` remain unchanged. New projects use `.fql`; existing `.fQL` schemas remain supported.
+
+## Partial object updates and field transforms
+
+Update builders expose `set_<path>` and, for optional fields, `remove_<path>`
+for nested object fields (for example, `set_profile_name`). Path components
+are separated by underscores in the builder and stored as Firestore dotted
+paths. A parent replacement or removal cannot be combined with a descendant
+update. Firestore applies the path to the resulting map, including creating
+missing maps on assignment. The resulting document must satisfy every required
+field and object constraint. Null assignment and removal remain distinct.
+
+Mutable root integer and float fields expose `increment_<field>`; bounded
+root lists expose `arrayUnion_<field>` and `arrayRemove_<field>`. Operands must
+be safe finite numbers (integers for integer fields) or nonempty lists of
+valid nonnull elements. Repeated operations on the same field use the last
+builder call, like existing setters. Firestore applies its native transform
+semantics to missing and nonmatching stored values. Security Rules validate
+the final field type, bounds, list length, and all other constraints.
+These operations work through direct updates, batches, and transactions.
+Generated clients add no reads.
+
+## Parent-scoped collections
+
+Declare `parent = Room` in a child model to map it to
+`rooms/{parentId}/children/{documentId}`. The parent must be a root model.
+Each collection ID remains unique among FQL models. Use
+`db.children(parentId)` in either SDK to obtain a typed repository. It
+supports the same operations as root repositories. Parent IDs use the
+same validation as document IDs. Cursors from another parent are rejected.
+
+Child access is controlled by its own policy. Parent policies do not inherit,
+and existence of the parent is neither required nor implied. Policies can
+still look up root models. Child models cannot be lookup targets until the
+lookup syntax can express the full path. Audit requires `--model` and `--parent-id` to scan a child collection because
+the scan is scoped to a single parent.
+
+A child may opt into database-wide reads with `collectionGroup = true`.
+This requires a separate `list = owner(field)` grant with an immutable
+required owner field. The collection ID must be reserved for that schema
+throughout the database. The generated recursive Rules match grants only
+list access. Queries must constrain the owner field and are available through
+`db.children_group()`. Group results expose the SDK document path in
+`FqlSnapshot.documentPaths`, in result order. Declared composite indexes are
+generated for both the parent-scoped and collection-group queries.
+
+## Typed references
+
+A field declared `ref<User>` stores the target root model's document ID as
+a string. Clients accept and return `FqlReference<User>`, and the target
+repository's `resolve(reference)` explicitly fetches the document using the
+normal read and authorization path. Reference creation and assignment do
+not read Firestore. Rules and audit validate the ID format. Target existence,
+cascade deletion, and uniqueness require additional enforcement and are
+not implied by a reference.
+
+## Explicit backfill plans
+
+`fql migrate --plan PATH` previews a JSON plan for one project and database
+(default database is `(default)`). Each edit names a model, document ID, and
+the exact Firestore `updateTime` observed when preparing the plan. Child
+models also require a parent ID. Use a `set` map of Firestore REST values,
+a `remove` array of simple root field names, or both. Remove can also drop
+an obsolete field absent from the schema. Declared immutable and managed
+fields cannot be changed by a plan. Preview reads each document
+and validates its proposed final values against the current FQL schema.
+It prints the number of documents validated. Document values stay out of
+the report.
+
+`--apply` repeats preview and writes all edits in one Firestore commit.
+The plan is bounded to 100 documents and 1 MiB. Each write has an update
+time precondition, so a stale document aborts the whole commit. A transport
+failure during commit can leave the outcome unknown. Inspect the documents
+before retrying. Plans require IAM access through `FQL_ACCESS_TOKEN`, or
+a local Firestore emulator selected with `--emulator HOST:PORT`.
+
+```json
+{
+  "project": "demo-fql",
+  "edits": [{
+    "model": "User",
+    "id": "alice",
+    "updateTime": "2026-12-01T08:00:00.000000Z",
+    "set": {"name": {"stringValue": "Alice"}},
+    "remove": ["bio"]
+  }]
+}
+```
+
+### Explicit relationship constraints
+
+`unique()` is supported for one required, nonnullable, immutable string
+field on a root model. The value must equal the document ID. This gives
+collection-wide uniqueness using Firestore document identity. Create with
+an explicit ID equal to the field value. The generated client uses its
+existing create-only transaction. Rules enforce the field/ID equality for
+all client creates and updates.
+
+`requireTarget()` is supported on one required nonnullable `ref<Model>`
+field per model. The target must have no delete grant. Rules require the
+target's post-write state to exist. The application can create the target
+in the same atomic write. These constraints apply to client operations
+covered by generated Rules. Admin writes and migrations refuse to mutate
+constrained models pending separate enforcement for privileged operations.

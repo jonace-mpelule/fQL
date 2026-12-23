@@ -1,0 +1,9 @@
+{
+  "name": "fql-sdk-verification",
+  "private": true,
+  "dependencies": {
+    "@react-native-firebase/app": "23.8.6",
+    "@react-native-firebase/firestore": "23.8.6",
+    "firebase-admin": "13.6.0"
+  }
+}

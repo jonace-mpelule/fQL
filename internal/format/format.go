@@ -95,7 +95,7 @@ func Source(file string, source []byte) ([]byte, error) {
 			prev = ""
 			continue
 		}
-		if (ctx == "model" && (text == "fields" || text == "access" || text == "indexes" || text == "collection")) || starts[t.offset] || ctx == "enum" && t.kind == scanner.Ident || ctx == "indexes" && text == "index" && paren == 0 {
+		if (ctx == "model" && (text == "fields" || text == "access" || text == "indexes" || text == "collection" || text == "parent" || text == "collectionGroup")) || starts[t.offset] || ctx == "enum" && t.kind == scanner.Ident || ctx == "indexes" && text == "index" && paren == 0 {
 			flush()
 		}
 		switch text {

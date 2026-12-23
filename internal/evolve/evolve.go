@@ -170,7 +170,10 @@ func Compare(before, after schema.Schema) Report {
 			add(name, "removed", "breaking", "Model/collection is no longer generated; stored data is not deleted")
 			continue
 		}
-		if m.Collection != n.Collection {
+		if m.CollectionGroup != n.CollectionGroup {
+			add(name, "collection-group", "review", "Collection-group access changed")
+		}
+		if m.Collection != n.Collection || m.Parent != n.Parent {
 			add(name, "collection", "breaking", "Collection mapping changed; documents are not moved")
 		}
 		compareFields(name, m.Fields, n.Fields)

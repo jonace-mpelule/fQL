@@ -1,0 +1,22 @@
+schema "0.1"
+
+model Reply {
+  collection = "replies"
+  parent = Message
+  collectionGroup = true
+  fields {
+    ownerId string.required().immutable()
+    body string.required()
+    author ref<User>.optional()
+  }
+  access {
+    get = owner(ownerId)
+    list = owner(ownerId)
+    create = owner(ownerId)
+    update = owner(ownerId)
+    delete = owner(ownerId)
+  }
+  indexes {
+    index(ownerId.asc, body.asc)
+  }
+}

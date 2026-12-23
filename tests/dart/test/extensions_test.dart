@@ -68,6 +68,59 @@ void main() {
       expect(Conversation.decode('c', stored()).createdAt.isPending, false);
     },
   );
+  test('nested updates and transforms preserve sibling fields', () async {
+    final db = FqlClient(FakeFirebaseFirestore());
+    final created = await db.conversations
+        .create()
+        .setOwnerId('alice')
+        .setInfo(ConversationInfo.create().setTitle('Keep').build())
+        .save();
+    final update = db.conversations.update(created.id);
+    await update.set_info_description(null).increment_count(2).arrayUnion_tags([
+      'one',
+    ]).save();
+    final snapshot = await db.conversations.get(created.id);
+    expect(snapshot.data.info.title, 'Keep');
+    expect(snapshot.data.info.hasDescription, true);
+    expect(snapshot.data.info.description, null);
+    expect(snapshot.data.count, 2);
+    expect(snapshot.data.tags, ['one']);
+    expect(
+      () => db.conversations
+          .update(created.id)
+          .setInfo(ConversationInfo.create().setTitle('Other').build())
+          .remove_info_description()
+          .operation(),
+      throwsA(isA<FqlError>()),
+    );
+  });
+
+  test('subcollection repositories isolate parents and group paths', () async {
+    final db = FqlClient(FakeFirebaseFirestore());
+    await db.users.create(id: 'alice').setName('Alice').save();
+    for (final parent in ['first', 'second']) {
+      await db
+          .replies(parent)
+          .create(id: 'same')
+          .setOwnerId('alice')
+          .setBody(parent)
+          .setAuthor(db.users.ref('alice'))
+          .save();
+    }
+    final first = await db.replies('first').get('same');
+    expect(first.data.body, 'first');
+    expect((await db.users.resolve(first.data.author!)).data.name, 'Alice');
+    expect(first.documentPaths, ['messages/first/replies/same']);
+    final group = await db
+        .replies_group()
+        .where(ReplyFields.ownerId.eq('alice'))
+        .all();
+    expect(group.documentPaths.toSet(), {
+      'messages/first/replies/same',
+      'messages/second/replies/same',
+    });
+  });
+
   test('prepared batches validate, capture IDs and cannot be reused', () async {
     final db = FqlClient(FakeFirebaseFirestore());
     final first = db.users.create().setName('First').operation();

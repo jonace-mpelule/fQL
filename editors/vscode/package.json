@@ -1,0 +1,14 @@
+{
+  "name": "fql-language",
+  "displayName": "FQL",
+  "description": "Language support for Firestore Query Language",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.85.0" },
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "main": "./extension.js",
+  "dependencies": { "vscode-languageclient": "9.0.1" },
+  "contributes": {
+    "languages": [{ "id": "fql", "aliases": ["FQL"], "extensions": [".fql", ".fQL"] }],
+    "grammars": [{ "language": "fql", "scopeName": "source.fql", "path": "./syntaxes/fql.tmLanguage.json" }]
+  }
+}

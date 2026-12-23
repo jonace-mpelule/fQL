@@ -17,6 +17,9 @@ func tsType(f schema.Field) string {
 	if f.Server != "" {
 		return "FqlServerTimestamp"
 	}
+	if f.Type == "ref" {
+		return "FqlReference<" + f.Element + ">"
+	}
 	if f.ElementField != nil {
 		return "readonly (" + tsType(*f.ElementField) + ")[]"
 	}
@@ -62,6 +65,12 @@ func tsField(f schema.Field) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "{ name: %s, type: %s, optional: %t, nullable: %t, immutable: %t, server: %s, hasDefault: %t", quoted(f.Name), quoted(kind), f.Optional, f.Nullable, f.Immutable, quoted(f.Server), f.Default != nil)
+	if f.Unique {
+		b.WriteString(", unique: true")
+	}
+	if f.RequireTarget {
+		b.WriteString(", requireTarget: true")
+	}
 	if f.Default != nil {
 		b.WriteString(", defaultValue: " + tsLiteral(f, *f.Default))
 	}
@@ -97,7 +106,10 @@ func tsField(f schema.Field) string {
 		b.WriteString(", element: " + tsField(*f.ElementField))
 	}
 	if len(f.ObjectFields) > 0 {
-		fmt.Fprintf(&b, ", objectDecode: value => %s.decode(value), objectAccept: value => value instanceof %s", f.Type, f.Type)
+		fmt.Fprintf(&b, ", objectDecode: value => %s.decode(value), objectAccept: value => value instanceof %s, children: () => _%sSchema.fields", f.Type, f.Type, f.Type)
+	}
+	if f.Type == "ref" {
+		fmt.Fprintf(&b, ", target: %s", quoted(f.Element))
 	}
 	b.WriteString(" }")
 	return b.String()
@@ -142,14 +154,14 @@ func tsSetters(b *strings.Builder, fields []schema.Field, update bool) {
 
 // TypeScript renders a modular Firebase SDK client from a validated schema.
 func TypeScript(s schema.Schema) []byte {
+	return typescript(s, typescriptRuntime)
+}
+
+func typescript(s schema.Schema, runtime string) []byte {
 	var b strings.Builder
-	b.WriteString(typescriptRuntime)
+	b.WriteString(cleanTSRuntime(runtime))
 	for _, e := range s.Enums {
-		fmt.Fprintf(&b, "\nexport const %s = Object.freeze({\n", e.Name)
-		for _, v := range e.Values {
-			fmt.Fprintf(&b, "  %s: %s,\n", v, quoted(v))
-		}
-		fmt.Fprintf(&b, "} as const);\nexport type %s = typeof %s[keyof typeof %s];\n", e.Name, e.Name, e.Name)
+		writeTSEnum(&b, e)
 	}
 	for _, o := range s.Objects {
 		tsMetadata(&b, o.Name, "", o.Fields)
@@ -173,7 +185,12 @@ func TypeScript(s schema.Schema) []byte {
 			}
 			fmt.Fprintf(&b, "  %s: new FqlField<%s>(_%sSchema, %s),\n", f.Name, t, m.Name, quoted(f.Name))
 		}
-		fmt.Fprintf(&b, "});\nexport class %sRepository extends FqlRepository<%s> {\n  constructor(db: _Firestore) { super(db, _%sSchema, %s.decode); }\n  create(id?: string): %sCreate { return new %sCreate(this, id); }\n  update(id: string): %sUpdate { return new %sUpdate(this, id); }\n}\n", m.Name, m.Name, m.Name, m.Name, m.Name, m.Name, m.Name, m.Name)
+		parameters, scope := "", ""
+		if m.Parent != "" {
+			parameters = ", parentId: string"
+			scope = ", " + quoted(m.ParentCollection+"/") + " + _id(parentId, " + quoted(m.Parent) + ") + " + quoted("/"+m.Collection)
+		}
+		fmt.Fprintf(&b, "});\nexport class %sRepository extends FqlRepository<%s> {\n  constructor(db: _Firestore%s) { super(db, _%sSchema, %s.decode%s); }\n  create(id?: string): %sCreate { return new %sCreate(this, id); }\n  update(id: string): %sUpdate { return new %sUpdate(this, id); }\n}\n", m.Name, m.Name, parameters, m.Name, m.Name, scope, m.Name, m.Name, m.Name, m.Name)
 		for _, update := range []bool{false, true} {
 			suffix, idType := "Create", "id?: string"
 			if update {
@@ -181,6 +198,9 @@ func TypeScript(s schema.Schema) []byte {
 			}
 			fmt.Fprintf(&b, "export class %s%s {\n  private readonly values: Record<string, unknown> = Object.create(null);\n  constructor(private readonly repository: %sRepository, private readonly %s) {}\n", m.Name, suffix, m.Name, idType)
 			tsSetters(&b, m.Fields, update)
+			if update {
+				writeUpdateMethods(&b, m.Fields, "", true)
+			}
 			fmt.Fprintf(&b, "  operation(): FqlOperation { return this.repository.prepare(this.values, %t, this.id); }\n", update)
 			if update {
 				b.WriteString("  save(): Promise<void> { return this.repository.saveUpdate(this.values, this.id); }\n")
@@ -192,12 +212,38 @@ func TypeScript(s schema.Schema) []byte {
 	}
 	b.WriteString("\nexport class FqlClient {\n")
 	for _, m := range s.Models {
-		fmt.Fprintf(&b, "  readonly %s: %sRepository;\n", m.Collection, m.Name)
+		if m.Parent == "" {
+			fmt.Fprintf(&b, "  readonly %s: %sRepository;\n", m.Collection, m.Name)
+		} else {
+			fmt.Fprintf(&b, "  %s(parentId: string): %sRepository { return new %sRepository(this.firestore, parentId); }\n", m.Collection, m.Name, m.Name)
+			if m.CollectionGroup {
+				fmt.Fprintf(&b, "  %s_group(): FqlQuery<%s> { return new FqlQuery(new FqlRepositoryForQuery(this.firestore, _%sSchema, %s.decode), [], [], undefined, undefined, %s); }\n", m.Collection, m.Name, m.Name, m.Name, quoted(m.Collection))
+			}
+		}
 	}
 	b.WriteString("  constructor(private readonly firestore: _Firestore) {\n")
 	for _, m := range s.Models {
-		fmt.Fprintf(&b, "    this.%s = new %sRepository(firestore);\n", m.Collection, m.Name)
+		if m.Parent == "" {
+			fmt.Fprintf(&b, "    this.%s = new %sRepository(firestore);\n", m.Collection, m.Name)
+		}
 	}
 	b.WriteString("    Object.freeze(this);\n  }\n  batch(): FqlBatch { return new FqlBatch(this.firestore); }\n  transaction<R>(action: (tx: FqlTransaction) => Promise<R>): Promise<R> { return _transaction(this.firestore, action); }\n}\n")
 	return []byte(b.String())
+}
+
+func writeTSEnum(b *strings.Builder, e schema.Enum) {
+	fmt.Fprintf(b, "\nexport const %s = Object.freeze({\n", e.Name)
+	for _, v := range e.Values {
+		fmt.Fprintf(b, "  %s: %s,\n", v, quoted(v))
+	}
+	fmt.Fprintf(b, "} as const);\nexport type %s = typeof %s[keyof typeof %s];\n", e.Name, e.Name, e.Name)
+}
+
+// Delimit shared sections explicitly so adapter rendering is independent of
+// exported runtime names and model declarations.
+func cleanTSRuntime(runtime string) string {
+	for _, tag := range []string{"errors", "values", "schema", "ids", "sdk"} {
+		runtime = strings.ReplaceAll(runtime, "// FQL_SECTION "+tag+"\n", "")
+	}
+	return runtime
 }

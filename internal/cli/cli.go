@@ -16,18 +16,21 @@ import (
 	"github.com/jonace-mpelule/fQL/internal/evolve"
 	formatter "github.com/jonace-mpelule/fQL/internal/format"
 	"github.com/jonace-mpelule/fQL/internal/generate"
+	"github.com/jonace-mpelule/fQL/internal/migrate"
 	"github.com/jonace-mpelule/fQL/internal/project"
 )
 
 const help = `FQL — Firestore Query Language
 
 Usage:
-  fql init --target dart|typescript [--project PATH]
+  fql init --target dart|typescript|react-native|typescript-admin [--project PATH]
   fql validate [--project PATH]
   fql generate [--project PATH] [--check | --watch]
   fql format [--project PATH] [--check]
   fql diff [--project PATH] [--against PROJECT] [--check] [--json]
-  fql audit --firebase-project ID [--model NAME] [--emulator HOST:PORT] [--max-documents N] [--json]
+  fql audit --firebase-project ID [--model NAME] [--parent-id ID] [--emulator HOST:PORT] [--max-documents N] [--json]
+  fql migrate --plan PATH [--project PATH] [--apply] [--emulator HOST:PORT] [--json]
+  fql lsp
   fql help
   fql version
 
@@ -38,11 +41,13 @@ Commands:
   format     Validate the whole schema, then format files while preserving comments
   diff       Compare against the last generated baseline or --against PROJECT
   audit      Read-only, bounded scan; production token comes from FQL_ACCESS_TOKEN
+  migrate    Preview or apply an explicit Firestore backfill plan
+  lsp        Start the editor language server over stdio
   help       Show usage
   version    Show the compiler version
 
 The default project is the current directory. Generated files are committed.
---json is available on init, validate, generate, format, diff, and audit.
+--json is available on init, validate, generate, format, diff, audit, and migrate.
 --check never writes files. --watch regenerates and recovers after source errors.
 `
 
@@ -81,7 +86,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ve
 		}
 		return output(stdout, stderr, help)
 	}
-	if args[0] != "init" && args[0] != "validate" && args[0] != "generate" && args[0] != "format" && args[0] != "diff" && args[0] != "audit" {
+	if !workingCommand(args[0]) {
 		fmt.Fprintf(stderr, "fql: unknown command %q; run 'fql help'\n", args[0])
 		return 2
 	}
@@ -93,6 +98,13 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ve
 	flags.BoolVar(&r.JSON, "json", false, "emit structured JSON (one object per watch event)")
 	var against string
 	var auditOptions audit.Options
+	var migration migrate.Options
+	var planPath string
+	if args[0] == "migrate" {
+		flags.StringVar(&planPath, "plan", "", "path to the explicit JSON edit plan")
+		flags.BoolVar(&migration.Apply, "apply", false, "commit validated edits atomically")
+		flags.StringVar(&migration.Emulator, "emulator", "", "loopback emulator host:port")
+	}
 	if args[0] == "format" || args[0] == "diff" {
 		flags.BoolVar(&check, "check", false, "report changes without writing; exit nonzero if changes exist")
 	}
@@ -103,11 +115,12 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ve
 		flags.StringVar(&auditOptions.ProjectID, "firebase-project", "", "explicit Firebase project ID")
 		flags.StringVar(&auditOptions.Database, "database", "(default)", "Firestore database ID")
 		flags.StringVar(&auditOptions.Model, "model", "", "one model (default: all)")
+		flags.StringVar(&auditOptions.ParentID, "parent-id", "", "parent document ID for the selected child model")
 		flags.StringVar(&auditOptions.Emulator, "emulator", "", "loopback emulator host:port; privileged emulator reads")
 		flags.IntVar(&auditOptions.MaxDocuments, "max-documents", 1000, "maximum total documents to read")
 	}
 	if args[0] == "init" {
-		target = flags.String("target", "dart", "runtime target (dart or typescript)")
+		target = flags.String("target", "dart", "runtime target (dart, typescript, react-native, or typescript-admin)")
 	}
 	if args[0] == "generate" {
 		flags.BoolVar(&check, "check", false, "fail if generated artifacts are stale; do not write")
@@ -127,8 +140,8 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ve
 	if check {
 		r.Mode = "check"
 	}
-	if target != nil && *target != "dart" && *target != "typescript" {
-		fmt.Fprintln(stderr, "fql: supported targets: dart, typescript")
+	if target != nil && *target != "dart" && *target != "typescript" && *target != "react-native" && *target != "typescript-admin" {
+		fmt.Fprintln(stderr, "fql: supported targets: dart, typescript, react-native, typescript-admin")
 		return 2
 	}
 	if args[0] == "init" {
@@ -186,6 +199,29 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, ve
 	if e != nil {
 		fmt.Fprintln(stderr, "fql:", e)
 		return 1
+	}
+	if args[0] == "migrate" {
+		r.Mode = "preview"
+		if migration.Apply {
+			r.Mode = "apply"
+		}
+		if planPath == "" {
+			fmt.Fprintln(stderr, "fql: --plan is required")
+			return 2
+		}
+		plan, err := migrate.Load(planPath)
+		if err != nil {
+			fmt.Fprintln(stderr, "fql:", err)
+			return 1
+		}
+		migration.Token = os.Getenv("FQL_ACCESS_TOKEN")
+		result, err := migrate.Run(ctx, p.Schema, plan, migration)
+		r.Stats["documents_validated"], r.Stats["documents_applied"] = result.Validated, result.Applied
+		if err != nil {
+			fmt.Fprintln(stderr, "fql:", err)
+			return 1
+		}
+		return 0
 	}
 	if args[0] == "diff" {
 		baseline, err := evolve.Baseline(filepath.Join(p.Root, "fQL/fql.lock"))

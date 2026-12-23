@@ -17,7 +17,7 @@ import (
 	"github.com/jonace-mpelule/fQL/internal/schema"
 )
 
-const CompilerVersion = "0.1.0-dev.4"
+const CompilerVersion = "0.1.0-dev.6"
 
 type manifest struct {
 	Baseline *schema.Schema    `json:"baseline,omitempty"`
@@ -66,6 +66,10 @@ func Write(p project.Project, check bool) error {
 	clientName := "fql.dart"
 	var client []byte
 	switch p.Target {
+	case "typescript-admin":
+		clientName, client = "fql.ts", Admin(p.Schema)
+	case "react-native":
+		clientName, client = "fql.ts", ReactNative(p.Schema)
 	case "typescript":
 		clientName, client = "fql.ts", TypeScript(p.Schema)
 	case "dart", "":

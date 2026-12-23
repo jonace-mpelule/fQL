@@ -58,7 +58,7 @@ func Schema(s schema.Schema) (schema.Schema, error) {
 		}
 		names[m.Name] = true
 		if len(m.Collection) > 64 || !collectionName.MatchString(m.Collection) || reserved[m.Collection] || strings.HasPrefix(m.Collection, "__") {
-			return s, fail(m.Position, "collection must be a nonreserved top-level identifier")
+			return s, fail(m.Position, "collection must be a nonreserved collection identifier")
 		}
 		if collections[m.Collection] {
 			return s, fail(m.Position, "duplicate collection mapping "+m.Collection)
@@ -152,7 +152,78 @@ func Schema(s schema.Schema) (schema.Schema, error) {
 	if err != nil {
 		return s, err
 	}
-	return validatePolicies(s)
+	parents := make(map[string]schema.Model, len(s.Models))
+	for _, model := range s.Models {
+		parents[model.Name] = model
+	}
+	for i := range s.Models {
+		model := &s.Models[i]
+		if model.CollectionGroup {
+			if model.Parent == "" {
+				return s, fail(model.Position, "collectionGroup requires a child model")
+			}
+			safe := false
+			for _, p := range model.Policies {
+				if p.Operation == "list" && p.Kind == "owner" && p.Field != "id" && p.Expression == nil {
+					f, ok := model.FieldNamed(p.Field)
+					safe = ok && f.Type == "string" && f.Immutable && !f.Optional && !f.Nullable
+				}
+			}
+			if !safe {
+				return s, fail(model.Position, "collectionGroup requires list = owner(field) with a required immutable string field")
+			}
+		}
+		if model.Parent == "" {
+			continue
+		}
+		parent, ok := parents[model.Parent]
+		if !ok {
+			return s, fail(model.Position, "unknown parent model "+model.Parent)
+		}
+		if parent.Parent != "" {
+			return s, fail(model.Position, "parent must be a root model")
+		}
+		model.ParentCollection = parent.Collection
+	}
+	s, err = validatePolicies(s)
+	if err != nil {
+		return s, err
+	}
+	for _, object := range s.Objects {
+		for _, field := range object.Fields {
+			if field.Unique || field.RequireTarget {
+				return s, fail(field.Position, "relationship constraints require model fields")
+			}
+		}
+	}
+	for _, model := range s.Models {
+		uniqueCount, targetCount := 0, 0
+		for _, field := range model.Fields {
+			if field.Unique {
+				uniqueCount++
+				if uniqueCount > 1 || model.Parent != "" || field.Type != "string" || field.Optional || field.Nullable || !field.Immutable || field.Default != nil {
+					return s, fail(field.Position, "unique() requires one required immutable nonnullable string without a default on a root model")
+				}
+			}
+			if field.RequireTarget {
+				targetCount++
+				if targetCount > 1 || field.Type != "ref" || field.Optional || field.Nullable {
+					return s, fail(field.Position, "requireTarget() requires one required nonnullable reference")
+				}
+				for _, policy := range parents[field.Element].Policies {
+					if policy.Operation == "delete" && (policy.Kind != "deny" || policy.Expression != nil) {
+						return s, fail(field.Position, "required reference target cannot grant delete")
+					}
+				}
+				for _, policy := range model.Policies {
+					if policy.Expression != nil && policy.Expression.DocumentAccessCost() >= 10 {
+						return s, fail(field.Position, "reference check exceeds Rules document access budget")
+					}
+				}
+			}
+		}
+	}
+	return s, nil
 }
 func literal(f schema.Field, v schema.Value, allowed bool) error {
 	if v.Kind == "null" {
@@ -163,6 +234,8 @@ func literal(f schema.Field, v schema.Value, allowed bool) error {
 	}
 	valid := false
 	switch f.Type {
+	case "ref":
+		return fmt.Errorf("reference literals are not supported")
 	case "string":
 		valid = v.Kind == "string"
 		n := len(v.Text)
@@ -247,7 +320,7 @@ func normalizeFields(fields []schema.Field, position schema.Position) ([]schema.
 		}
 		fieldNames[f.Name] = true
 		switch f.Type {
-		case "string", "bool", "int", "float", "date", "timestamp", "list":
+		case "string", "bool", "int", "float", "date", "timestamp", "list", "ref":
 		default:
 			if len(f.EnumValues) == 0 && len(f.ObjectFields) == 0 {
 				return fields, fail(f.Position, "unsupported field type "+f.Type)
@@ -262,7 +335,7 @@ func normalizeFields(fields []schema.Field, position schema.Position) ([]schema.
 			seen[mod.Name] = true
 			n := len(mod.Args)
 			switch mod.Name {
-			case "required", "optional", "nullable", "immutable":
+			case "required", "optional", "nullable", "immutable", "unique", "requireTarget":
 				if n != 0 {
 					return fields, fail(mod.Position, "modifier takes no arguments")
 				}
@@ -277,6 +350,10 @@ func normalizeFields(fields []schema.Field, position schema.Position) ([]schema.
 					f.Nullable = true
 				case "immutable":
 					f.Immutable = true
+				case "unique":
+					f.Unique = true
+				case "requireTarget":
+					f.RequireTarget = true
 				}
 			case "minLength", "maxLength":
 				if n != 1 || f.Type != "string" {

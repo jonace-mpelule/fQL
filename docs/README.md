@@ -40,3 +40,5 @@ The guides explain how to use FQL. These documents specify the precise contracts
 | [Verification notes](verification.md) | What has been tested locally and what still needs device or deployed verification |
 
 For compiler architecture, repository development, and release packaging, see [architecture](architecture.md), the [feature checklist](v0.1-features.md), and [contributing](../CONTRIBUTING.md).
+
+For VS Code syntax highlighting, completion, and diagnostics, see the [FQL editor extension](../editors/vscode/README.md).

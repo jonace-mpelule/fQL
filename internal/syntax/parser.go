@@ -214,6 +214,13 @@ func (p *parser) model() schema.Model {
 		}
 		seen[section] = true
 		switch section {
+		case "collectionGroup":
+			p.take("=")
+			p.take("true")
+			m.CollectionGroup = true
+		case "parent":
+			p.take("=")
+			m.Parent = p.ident()
 		case "collection":
 			p.take("=")
 			m.Collection = p.str()
@@ -262,7 +269,7 @@ func (p *parser) model() schema.Model {
 			}
 			p.take("}")
 		default:
-			p.fail("expected collection, fields, access, or indexes")
+			p.fail("expected collection, parent, collectionGroup, fields, access, or indexes")
 		}
 	}
 	p.take("}")
@@ -276,7 +283,7 @@ func (p *parser) fields() []schema.Field {
 		f := schema.Field{Position: p.pos}
 		f.Name = p.ident()
 		f.Type = p.ident()
-		if f.Type == "list" {
+		if f.Type == "list" || f.Type == "ref" {
 			p.take("<")
 			f.Element = p.ident()
 			p.take(">")

@@ -765,6 +765,179 @@
         ]
       },
       {
+        "Name": "Reply",
+        "Collection": "replies",
+        "Parent": "Message",
+        "CollectionGroup": true,
+        "Position": {
+          "File": "",
+          "Line": 0,
+          "Column": 0,
+          "Offset": 0,
+          "EndOffset": 0
+        },
+        "Fields": [
+          {
+            "Name": "ownerId",
+            "Type": "string",
+            "Element": "",
+            "EnumValues": null,
+            "ObjectFields": [],
+            "ElementField": null,
+            "MinItems": null,
+            "MaxItems": null,
+            "Server": "",
+            "Position": {
+              "File": "",
+              "Line": 0,
+              "Column": 0,
+              "Offset": 0,
+              "EndOffset": 0
+            },
+            "Modifiers": null,
+            "Optional": false,
+            "Nullable": false,
+            "Immutable": true,
+            "MinLength": null,
+            "MaxLength": null,
+            "Min": null,
+            "Max": null,
+            "Default": null,
+            "Allowed": null
+          },
+          {
+            "Name": "body",
+            "Type": "string",
+            "Element": "",
+            "EnumValues": null,
+            "ObjectFields": [],
+            "ElementField": null,
+            "MinItems": null,
+            "MaxItems": null,
+            "Server": "",
+            "Position": {
+              "File": "",
+              "Line": 0,
+              "Column": 0,
+              "Offset": 0,
+              "EndOffset": 0
+            },
+            "Modifiers": null,
+            "Optional": false,
+            "Nullable": false,
+            "Immutable": false,
+            "MinLength": null,
+            "MaxLength": null,
+            "Min": null,
+            "Max": null,
+            "Default": null,
+            "Allowed": null
+          },
+          {
+            "Name": "author",
+            "Type": "ref",
+            "Element": "User",
+            "EnumValues": null,
+            "ObjectFields": [],
+            "ElementField": null,
+            "MinItems": null,
+            "MaxItems": null,
+            "Server": "",
+            "Position": {
+              "File": "",
+              "Line": 0,
+              "Column": 0,
+              "Offset": 0,
+              "EndOffset": 0
+            },
+            "Modifiers": null,
+            "Optional": true,
+            "Nullable": false,
+            "Immutable": false,
+            "MinLength": null,
+            "MaxLength": null,
+            "Min": null,
+            "Max": null,
+            "Default": null,
+            "Allowed": null
+          }
+        ],
+        "Policies": [
+          {
+            "Operation": "create",
+            "Kind": "owner",
+            "Field": "ownerId",
+            "Position": {
+              "File": "",
+              "Line": 0,
+              "Column": 0,
+              "Offset": 0,
+              "EndOffset": 0
+            }
+          },
+          {
+            "Operation": "delete",
+            "Kind": "owner",
+            "Field": "ownerId",
+            "Position": {
+              "File": "",
+              "Line": 0,
+              "Column": 0,
+              "Offset": 0,
+              "EndOffset": 0
+            }
+          },
+          {
+            "Operation": "get",
+            "Kind": "owner",
+            "Field": "ownerId",
+            "Position": {
+              "File": "",
+              "Line": 0,
+              "Column": 0,
+              "Offset": 0,
+              "EndOffset": 0
+            }
+          },
+          {
+            "Operation": "list",
+            "Kind": "owner",
+            "Field": "ownerId",
+            "Position": {
+              "File": "",
+              "Line": 0,
+              "Column": 0,
+              "Offset": 0,
+              "EndOffset": 0
+            }
+          },
+          {
+            "Operation": "update",
+            "Kind": "owner",
+            "Field": "ownerId",
+            "Position": {
+              "File": "",
+              "Line": 0,
+              "Column": 0,
+              "Offset": 0,
+              "EndOffset": 0
+            }
+          }
+        ],
+        "Indexes": [
+          [
+            {
+              "Name": "ownerId",
+              "Direction": "asc"
+            },
+            {
+              "Name": "body",
+              "Direction": "asc"
+            }
+          ]
+        ]
+      },
+      {
         "Name": "User",
         "Collection": "users",
         "Position": {
@@ -1042,11 +1215,11 @@
     ]
   },
   "format": "2",
-  "compiler": "0.1.0-dev.4",
-  "schema": "7140e04000a5f6dcfd21c65a8cd99568e6fb18eaa74c8e91d7a45b782017d039",
+  "compiler": "0.1.0-dev.6",
+  "schema": "dce181b49a00c51f76be0f401f62232f92f728529879100b976833a9cb7e9161",
   "files": {
-    "firebase/generated/firestore.indexes.json": "3fc57c4556065d4dffbb1e8a1d25bc13a2a9bab6998a8cb8d4dbed6a4cedb5af",
-    "firebase/generated/firestore.rules": "67e82adb0b8f6fae1fe25c2a6ac800d838d063df6f45f36a50544b45d349a795",
-    "lib/data/fql/fql.dart": "77ea6e5a324d5cfe3ea88426dc77534befa653c1b6af3283b106aad35703e4c9"
+    "firebase/generated/firestore.indexes.json": "74f9f85f36f5f1261f068c748dc34d8a39e37516f4709de76be9d4e5dc1e1195",
+    "firebase/generated/firestore.rules": "956f3185739f1d3a525a14a07da5485d62adc9ab40fe21a555a10715f06eefa0",
+    "lib/data/fql/fql.dart": "2ead712af8d4eac81a5fa769e26fc5e09df5f982f2e216f56ddac6081dce7c7a"
   }
 }

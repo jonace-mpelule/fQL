@@ -27,6 +27,7 @@ type Modifier struct {
 }
 type Field struct {
 	Name, Type                    string
+	Unique, RequireTarget         bool `json:",omitempty"`
 	Element                       string
 	EnumValues                    []string
 	ObjectFields                  []Field
@@ -49,6 +50,9 @@ type Policy struct {
 }
 type Model struct {
 	Name, Collection string
+	Parent           string `json:",omitempty"`
+	CollectionGroup  bool   `json:",omitempty"`
+	ParentCollection string `json:"-"`
 	Position         Position
 	Fields           []Field
 	Policies         []Policy

@@ -28,7 +28,7 @@ type commandReport struct {
 
 func workingCommand(command string) bool {
 	switch command {
-	case "init", "validate", "generate", "format", "diff", "audit":
+	case "init", "validate", "generate", "format", "diff", "audit", "migrate":
 		return true
 	}
 	return false
@@ -45,7 +45,7 @@ func (r *commandReport) project(p project.Project) {
 	r.Timings["load"] = milliseconds(p.LoadDuration)
 	r.Timings["validate"] = milliseconds(p.ValidateDuration)
 	client := "fql.dart"
-	if p.Target == "typescript" {
+	if p.Target == "typescript" || p.Target == "react-native" || p.Target == "typescript-admin" {
 		client = "fql.ts"
 	}
 	for _, path := range []string{filepath.Join(p.Output, client), filepath.Join(p.Firebase, "firestore.rules"), filepath.Join(p.Firebase, "firestore.indexes.json"), filepath.Join(p.Root, "fQL", "fql.lock")} {
@@ -137,6 +137,12 @@ func (r *commandReport) targetName() string {
 	if r.Target == "typescript" {
 		return "TypeScript"
 	}
+	if r.Target == "react-native" {
+		return "React Native Firebase"
+	}
+	if r.Target == "typescript-admin" {
+		return "Firebase Admin"
+	}
 	if r.Target == "dart" {
 		return "Dart"
 	}
@@ -152,7 +158,7 @@ func (r *commandReport) human(out, diagnostics []byte, code int, elapsed float64
 		}
 		fmt.Fprintf(&b, "%s  ✗ Generation failed\n", time.Now().Format("15:04:05"))
 	} else if code == 1 || code == 2 {
-		name := map[string]string{"init": "Initialization", "generate": "Generation", "validate": "Validation", "format": "Formatting", "diff": "Schema comparison", "audit": "Audit"}[r.Command]
+		name := map[string]string{"init": "Initialization", "generate": "Generation", "validate": "Validation", "format": "Formatting", "diff": "Schema comparison", "audit": "Audit", "migrate": "Migration"}[r.Command]
 		fmt.Fprintf(&b, "✗ %s failed\n", name)
 	}
 	if code == 1 || code == 2 {
@@ -207,6 +213,12 @@ func (r *commandReport) human(out, diagnostics []byte, code int, elapsed float64
 			fmt.Fprintf(&b, "✓ No schema changes · %.1f ms\n", elapsed)
 		} else {
 			fmt.Fprintf(&b, "Schema changes: %d\n\n%s\nCompared in %.1f ms\n", r.Stats["changes"], out, elapsed)
+		}
+	case "migrate":
+		if r.Mode == "apply" {
+			fmt.Fprintf(&b, "✓ Applied changes to %d documents · %.1f ms\n", r.Stats["documents_applied"], elapsed)
+		} else {
+			fmt.Fprintf(&b, "✓ Preview validated %d documents · %.1f ms\n", r.Stats["documents_validated"], elapsed)
 		}
 	case "audit":
 		mark, label := "✓", "Audit complete"

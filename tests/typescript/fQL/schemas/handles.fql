@@ -1,0 +1,25 @@
+schema "0.1"
+
+model Handle {
+  collection = "handles"
+  fields {
+    key string.required().immutable().unique()
+  }
+  access {
+    get = authenticated
+    create = authenticated
+  }
+}
+
+model HandleLink {
+  collection = "handleLinks"
+  fields {
+    handle ref<Handle>.required().requireTarget()
+  }
+  access {
+    read = authenticated
+    create = authenticated
+    update = authenticated
+    delete = authenticated
+  }
+}

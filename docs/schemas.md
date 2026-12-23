@@ -126,7 +126,7 @@ await db.parcels.create().setOwnerId(uid)
 
 Import `Address` and `Delivery` from the generated client, in addition to `FqlClient`. These snippets run inside an async function with `db` and the authenticated `uid` in scope.
 
-Enums store member names as strings. Objects are embedded maps, not separate linked documents. Lists require a `maxItems` bound from 0 to 16 and may also have `minItems`; elements cannot be null. Nested objects/lists are replaced through the root field setter, rather than edited through dotted paths or array transforms. Cycles, excessive nesting, and schemas exceeding validation budgets are rejected; see [extension limits](extensions.md#named-enums-objects-and-bounded-lists).
+Enums store member names as strings. Objects are embedded maps, not separate linked documents. Lists require a `maxItems` bound from 0 to 16 and may also have `minItems`; elements cannot be null. Root setters replace complete objects and lists. Update builders also support [partial object updates and field transforms](extensions.md#partial-object-updates-and-field-transforms). Cycles, excessive nesting, and schemas exceeding validation budgets are rejected; see [extension limits](extensions.md#named-enums-objects-and-bounded-lists).
 
 ## Use server-generated timestamps
 

@@ -270,6 +270,9 @@ func (c *policyChecker) check(in *schema.Expression, env map[string]*schema.Expr
 			if model == nil {
 				return bad("unknown lookup model " + name)
 			}
+			if model.Parent != "" {
+				return bad("lookup target must be a root model")
+			}
 			id, e := child(in.Args[1])
 			if e != nil {
 				return nil, e

@@ -1,0 +1,16 @@
+{
+  "scopeName": "source.fql",
+  "patterns": [
+    { "name": "comment.line.double-slash.fql", "match": "//.*$" },
+    { "name": "comment.block.fql", "begin": "/\\*", "end": "\\*/" },
+    {
+      "name": "string.quoted.double.fql", "begin": "\"", "end": "\"|$",
+      "patterns": [{ "name": "constant.character.escape.fql", "match": "\\\\." }]
+    },
+    { "name": "keyword.declaration.fql", "match": "\\b(schema|model|object|enum|claims|policy|collection|parent|collectionGroup|fields|access|indexes)\\b" },
+    { "name": "storage.type.fql", "match": "\\b(string|bool|int|float|date|timestamp|list|ref)\\b" },
+    { "name": "constant.language.fql", "match": "\\b(true|false|null|deny|authenticated)\\b" },
+    { "name": "keyword.operator.logical.fql", "match": "\\b(and|or|not)\\b" },
+    { "name": "constant.numeric.fql", "match": "-?\\b[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\\b" }
+  ]
+}

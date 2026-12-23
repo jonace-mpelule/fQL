@@ -80,6 +80,8 @@ func rulesValue(f schema.Field, v, container string) string {
 				parts = append(parts, rulesValue(x, v+"["+quoted(x.Name)+"]", v))
 			}
 		}
+	case "ref":
+		parts = append(parts, v+" is string", v+".toUtf8().size() <= 1500", v+".matches('[^/]+')", v+" != '.'", v+" != '..'", "!"+v+".matches('(?s)__.*')")
 	case "string":
 		parts = append(parts, v+" is string", v+".toUtf8().size() <= 1048487")
 	case "bool":
@@ -183,8 +185,16 @@ service cloud.firestore {
 		Fields          []indexField `json:"fields"`
 	}
 	indexes := []index{}
+	collections := map[string]string{}
+	for _, model := range s.Models {
+		collections[model.Name] = model.Collection
+	}
 	for _, m := range s.Models {
-		fmt.Fprintf(&b, "    match /%s/{documentId} {\n      function valid(d) {\n", m.Collection)
+		path := m.Collection
+		if m.Parent != "" {
+			path = m.ParentCollection + "/{parentId}/" + path
+		}
+		fmt.Fprintf(&b, "    match /%s/{documentId} {\n      function valid(d) {\n", path)
 		var names, required, immutable, conditions, created, updated []string
 		for _, f := range m.Fields {
 			names = append(names, quoted(f.Name))
@@ -195,6 +205,12 @@ service cloud.firestore {
 				immutable = append(immutable, quoted(f.Name))
 			}
 			conditions = append(conditions, rulesCondition(f))
+			if f.Unique {
+				conditions = append(conditions, "d["+quoted(f.Name)+"] == documentId")
+			}
+			if f.RequireTarget {
+				conditions = append(conditions, "existsAfter(/databases/$(database)/documents/"+collections[f.Element]+"/$(d["+quoted(f.Name)+"]))")
+			}
 			if f.Server != "" {
 				created = append(created, "request.resource.data["+quoted(f.Name)+"] == request.time")
 				if f.Server == "serverUpdated" {
@@ -212,6 +228,9 @@ service cloud.firestore {
 		}
 		b.WriteString(readRules)
 		fmt.Fprintf(&b, "      allow create: if (%s) && valid(request.resource.data);\n      allow update: if (%s) && valid(request.resource.data) && !request.resource.data.diff(resource.data).affectedKeys().hasAny([%s]);\n      allow delete: if %s;\n    }\n", withConditions(policy(m, "create"), created), withConditions(policy(m, "update"), updated), strings.Join(immutable, ", "), policy(m, "delete"))
+		if m.CollectionGroup {
+			fmt.Fprintf(&b, "    match /{groupPath=**}/%s/{documentId} {\n      allow list: if %s;\n    }\n", m.Collection, policy(m, "list"))
+		}
 		for _, idx := range m.Indexes {
 			i := index{CollectionGroup: m.Collection, QueryScope: "COLLECTION"}
 			for _, f := range idx {
@@ -222,6 +241,10 @@ service cloud.firestore {
 				i.Fields = append(i.Fields, indexField{FieldPath: f.Name, Order: order})
 			}
 			indexes = append(indexes, i)
+			if m.CollectionGroup {
+				i.QueryScope = "COLLECTION_GROUP"
+				indexes = append(indexes, i)
+			}
 		}
 	}
 	b.WriteString("  }\n}\n")

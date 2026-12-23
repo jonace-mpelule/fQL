@@ -63,10 +63,10 @@ func InitTarget(root, target string) error {
 	config := DefaultConfig
 	switch target {
 	case "dart":
-	case "typescript":
-		config = strings.ReplaceAll(strings.ReplaceAll(config, `target = "dart"`, `target = "typescript"`), "../lib/data/fql", "../src/data/fql")
+	case "typescript", "react-native", "typescript-admin":
+		config = strings.ReplaceAll(strings.ReplaceAll(config, `target = "dart"`, fmt.Sprintf("target = %q", target)), "../lib/data/fql", "../src/data/fql")
 	default:
-		return fmt.Errorf("unsupported target %q; use dart or typescript", target)
+		return fmt.Errorf("unsupported target %q; use dart, typescript, react-native, or typescript-admin", target)
 	}
 	abs, e := filepath.Abs(root)
 	if e != nil {

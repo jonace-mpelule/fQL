@@ -16,6 +16,9 @@ func dartType(f schema.Field) string {
 	if f.Server != "" {
 		return "FqlServerTimestamp"
 	}
+	if f.Type == "ref" {
+		return "FqlReference<" + f.Element + ">"
+	}
 	if f.Type == "list" {
 		return "List<" + dartType(*f.ElementField) + ">"
 	}
@@ -59,17 +62,22 @@ func Dart(s schema.Schema) []byte {
 	}
 	b.WriteString("\n/// Generated client; configure the official SDK before injection.\nclass FqlClient {\n  final FirebaseFirestore _firestore;\n  FqlBatch batch() => FqlBatch._(_firestore);\n  Future<R> transaction<R>(Future<R> Function(FqlTransaction) action) => _runTransaction(_firestore, action);\n")
 	for _, m := range s.Models {
-		fmt.Fprintf(&b, "  final %sRepository %s;\n", m.Name, m.Collection)
-	}
-	b.WriteString("  FqlClient(FirebaseFirestore firestore) : _firestore = firestore,\n")
-	for i, m := range s.Models {
-		end := ","
-		if i == len(s.Models)-1 {
-			end = ";"
+		if m.Parent == "" {
+			fmt.Fprintf(&b, "  final %sRepository %s;\n", m.Name, m.Collection)
+		} else {
+			fmt.Fprintf(&b, "  %sRepository %s(String parentId) => %sRepository._(_firestore, parentId);\n", m.Name, m.Collection, m.Name)
+			if m.CollectionGroup {
+				fmt.Fprintf(&b, "  FqlQuery<%s> %s_group() => FqlQuery._(%sRepository._group(_firestore), const [], const [], null, null, %s);\n", m.Name, m.Collection, m.Name, dartString(m.Collection))
+			}
 		}
-		fmt.Fprintf(&b, "    %s = %sRepository._(firestore)%s\n", m.Collection, m.Name, end)
 	}
-	b.WriteString("}\n")
+	b.WriteString("  FqlClient(FirebaseFirestore firestore) : _firestore = firestore")
+	for _, m := range s.Models {
+		if m.Parent == "" {
+			fmt.Fprintf(&b, ",\n    %s = %sRepository._(firestore)", m.Collection, m.Name)
+		}
+	}
+	b.WriteString(";\n}\n")
 	for _, m := range s.Models {
 		meta := "_" + lower(m.Name) + "Schema"
 		writeMetadata(&b, m.Name, m.Collection, m.Fields)
@@ -96,7 +104,16 @@ func Dart(s schema.Schema) []byte {
 			fmt.Fprintf(&b, "  static final %s = FqlField<%s>._(%s, %s);\n", f.Name, t, meta, dartString(f.Name))
 		}
 		b.WriteString("}\n")
-		fmt.Fprintf(&b, "\nclass %sRepository extends FqlRepository<%s> {\n  %sRepository._(FirebaseFirestore db) : super._(db, %s, %s.decode);\n  %sCreate create({String? id}) => %sCreate._(this, id);\n  %sUpdate update(String id) => %sUpdate._(this, id);\n}\n", m.Name, m.Name, m.Name, meta, m.Name, m.Name, m.Name, m.Name, m.Name)
+		parameters, scope := "", ""
+		if m.Parent != "" {
+			parameters = ", String parentId"
+			scope = ", " + dartString(m.ParentCollection+"/") + " + FqlRepository._documentId(parentId, " + dartString(m.Parent) + ") + " + dartString("/"+m.Collection)
+		}
+		fmt.Fprintf(&b, "\nclass %sRepository extends FqlRepository<%s> {\n  %sRepository._(FirebaseFirestore db%s) : super._(db, %s, %s.decode%s);\n  %sCreate create({String? id}) => %sCreate._(this, id);\n  %sUpdate update(String id) => %sUpdate._(this, id);\n", m.Name, m.Name, m.Name, parameters, meta, m.Name, scope, m.Name, m.Name, m.Name, m.Name)
+		if m.CollectionGroup {
+			fmt.Fprintf(&b, "  %sRepository._group(FirebaseFirestore db) : super._(db, %s, %s.decode);\n", m.Name, meta, m.Name)
+		}
+		b.WriteString("}\n")
 		for _, update := range []bool{false, true} {
 			suffix := "Create"
 			idType := "String?"
@@ -120,6 +137,7 @@ func Dart(s schema.Schema) []byte {
 				}
 			}
 			if update {
+				writeUpdateMethods(&b, m.Fields, name, false)
 				b.WriteString("  FqlOperation<void> operation() => _repository._prepareUpdate(_id, _values);\n  Future<void> save() => _repository._update(_id, _values);\n")
 			} else {
 				fmt.Fprintf(&b, "  FqlOperation<%s> operation() => _repository._prepareCreate(_values, _id);\n", m.Name)
@@ -147,7 +165,7 @@ func fieldMetadata(f schema.Field) string {
 	if len(f.ObjectFields) > 0 {
 		kind = "object"
 	}
-	fmt.Fprintf(&b, "_Field(%s,%s, optional:%t, nullable:%t, immutable:%t, server:%s", dartString(f.Name), dartString(kind), f.Optional, f.Nullable, f.Immutable, dartString(f.Server))
+	fmt.Fprintf(&b, "_Field(%s,%s, optional:%t, nullable:%t, immutable:%t, unique:%t, server:%s", dartString(f.Name), dartString(kind), f.Optional, f.Nullable, f.Immutable, f.Unique, dartString(f.Server))
 	for _, n := range []struct {
 		name  string
 		value *int
@@ -187,9 +205,14 @@ func fieldMetadata(f schema.Field) string {
 		b.WriteString(", element:null, listDecode:null")
 	}
 	if len(f.ObjectFields) > 0 {
-		fmt.Fprintf(&b, ", objectDecode:%s.decode, objectAccept:(value)=>value is %s", f.Type, f.Type)
+		fmt.Fprintf(&b, ", objectDecode:%s.decode, objectAccept:(value)=>value is %s, children:()=>_%sSchema.fields", f.Type, f.Type, lower(f.Type))
 	} else {
-		b.WriteString(", objectDecode:null, objectAccept:null")
+		b.WriteString(", objectDecode:null, objectAccept:null, children:null")
+	}
+	if f.Type == "ref" {
+		fmt.Fprintf(&b, ", refDecode: FqlReference<%s>.new, refAccept: (value) => value is FqlReference<%s>", f.Element, f.Element)
+	} else {
+		b.WriteString(", refDecode:null, refAccept:null")
 	}
 	b.WriteString(")")
 	return b.String()

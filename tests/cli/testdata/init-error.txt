@@ -1,5 +1,5 @@
 ✗ Initialization failed
 
-supported targets: dart, typescript
+supported targets: dart, typescript, react-native, typescript-admin
 
 Stopped after <time>

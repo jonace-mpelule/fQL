@@ -16,12 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Options struct {
-	ProjectID, Database, Model, Emulator, Token string
-	MaxDocuments                                int
-	Client                                      *http.Client
+	ProjectID, Database, Model, ParentID, Emulator, Token string
+	MaxDocuments                                          int
+	Client                                                *http.Client
 }
 type Violation struct {
 	Model    string       `json:"model"`
@@ -72,6 +73,12 @@ func Run(ctx context.Context, s schema.Schema, o Options) (Report, error) {
 	var models []schema.Model
 	for _, m := range s.Models {
 		if o.Model == "" || o.Model == m.Name {
+			if m.Parent != "" && (o.Model == "" || !validParent(o.ParentID)) {
+				return r, fmt.Errorf("select a root model or an explicit child model and --parent-id")
+			}
+			if m.Parent == "" && o.ParentID != "" {
+				return r, fmt.Errorf("--parent-id requires a child model")
+			}
 			models = append(models, m)
 		}
 	}
@@ -79,6 +86,11 @@ func Run(ctx context.Context, s schema.Schema, o Options) (Report, error) {
 		return r, fmt.Errorf("unknown --model")
 	}
 	for mi, m := range models {
+		collectionPath, escapedPath := m.Collection, url.PathEscape(m.Collection)
+		if m.Parent != "" {
+			collectionPath = m.ParentCollection + "/" + o.ParentID + "/" + m.Collection
+			escapedPath = url.PathEscape(m.ParentCollection) + "/" + url.PathEscape(o.ParentID) + "/" + escapedPath
+		}
 		page := ""
 		emptyPages := 0
 		seen := map[string]bool{}
@@ -92,7 +104,7 @@ func Run(ctx context.Context, s schema.Schema, o Options) (Report, error) {
 			if remaining < size {
 				size = remaining
 			}
-			endpoint := base + "/projects/" + url.PathEscape(o.ProjectID) + "/databases/" + url.PathEscape(o.Database) + "/documents/" + url.PathEscape(m.Collection)
+			endpoint := base + "/projects/" + url.PathEscape(o.ProjectID) + "/databases/" + url.PathEscape(o.Database) + "/documents/" + escapedPath
 			query := url.Values{"pageSize": {strconv.Itoa(size)}}
 			if page != "" {
 				query.Set("pageToken", page)
@@ -134,7 +146,7 @@ func Run(ctx context.Context, s schema.Schema, o Options) (Report, error) {
 				return r, fmt.Errorf("audit response exceeded requested page size")
 			}
 			for _, doc := range result.Documents {
-				prefix := "projects/" + o.ProjectID + "/databases/" + o.Database + "/documents/" + m.Collection + "/"
+				prefix := "projects/" + o.ProjectID + "/databases/" + o.Database + "/documents/" + collectionPath + "/"
 				if !strings.HasPrefix(doc.Name, prefix) || strings.Contains(strings.TrimPrefix(doc.Name, prefix), "/") {
 					return r, fmt.Errorf("audit received an unexpected document path")
 				}
@@ -167,6 +179,11 @@ func Run(ctx context.Context, s schema.Schema, o Options) (Report, error) {
 	}
 	return r, nil
 }
+func validParent(id string) bool {
+	return len(id) > 0 && len(id) <= 1500 && utf8.ValidString(id) && id != "." && id != ".." &&
+		!strings.Contains(id, "/") && !strings.HasPrefix(id, "__")
+}
+
 func decode(raw json.RawMessage, depth int) any {
 	if depth > 8 {
 		return data.Invalid{}
@@ -245,3 +262,6 @@ func decode(raw json.RawMessage, depth int) any {
 	}
 	return data.Invalid{}
 }
+
+// DecodeValue decodes a Firestore REST value for schema validation.
+func DecodeValue(raw json.RawMessage) any { return decode(raw, 0) }
